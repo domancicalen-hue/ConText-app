@@ -25,6 +25,8 @@ for (const tone of [...base, ...pro]) {
     assert.match(system, /La fedeltà viene prima/);
     assert.match(system, /Sempre in italiano/);
     assert.match(system, /SOLO con il testo riscritto/);
+    assert.match(system, /Esempio del registro richiesto, non del contenuto da riutilizzare/);
+    assert.match(system, /rendi il tono riconoscibile senza alterare le informazioni/);
     assert.equal(system.includes('Massimo 4 frasi'), false);
     assert.deepEqual(messages, [{role: 'user', content: JSON.stringify({messaggio: 'Arrivi sempre in ritardo.'})}]);
   });
@@ -38,7 +40,7 @@ test('The friendly tone no longer assumes a workplace or promises help', () => {
 });
 
 test('Brief message limits scale with input without requiring padding', () => {
-  assert.match(buildRewriteMessages('Ciao.', 'friendly').system, /non superare 12 parole/);
+  assert.match(buildRewriteMessages('Ciao.', 'friendly').system, /non superare 16 parole/);
   assert.match(buildRewriteMessages(Array(40).fill('parola').join(' '), 'professional').system, /non superare 50 parole/);
 });
 
