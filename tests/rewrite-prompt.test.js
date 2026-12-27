@@ -54,6 +54,18 @@ test('Assertive remains firm but explicitly rejects escalation and Socratic avoi
   assert.match(TONES.socratic.prompt, /non deve essere un'accusa mascherata/);
 });
 
+test('Every tone rejects plausible invented details, accidental reframing and vague requests', () => {
+  for (const tone of Object.keys(TONES)) {
+    const {system} = buildRewriteMessages('Mi buttano le briciole sul terrazzo.', tone);
+    assert.match(system, /Non inventare neppure dettagli plausibili/);
+    assert.match(system, /"buttano" non diventa "cadono"/);
+    assert.match(system, /La richiesta deve nominare il comportamento da cambiare/);
+    assert.match(system, /"continuamente", "ricorrente" o "da troppo tempo"/);
+  }
+  assert.match(TONES.strategic.prompt, /NON inventare una spiegazione del problema/);
+  assert.match(TONES.strategic.prompt, /non sostituirla con un generico/);
+});
+
 test('The friendly tone no longer assumes a workplace or promises help', () => {
   const {system} = buildRewriteMessages('Arrivi sempre in ritardo.', 'friendly');
   assert.match(system, /Non presumere che sia un collega o un contesto di lavoro/);
