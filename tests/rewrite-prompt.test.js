@@ -31,6 +31,8 @@ for (const tone of [...base, ...pro]) {
     assert.match(system, /Non tradurre un insulto in un ordine aggressivo/);
     assert.match(system, /Non aggiungere frequenze o intenzioni non dichiarate/);
     assert.match(system, /Mantieni singolare e plurale del destinatario/);
+    assert.match(system, /un ritardo resta un ritardo/);
+    assert.match(system, /"di nuovo" deve restare una ripetizione esplicita/);
     assert.equal(system.includes('Massimo 4 frasi'), false);
     assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'user']);
     assert.match(JSON.parse(messages[0].content).messaggio, /cartacce nel cortile/);
