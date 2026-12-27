@@ -1,4 +1,4 @@
-const CACHE = 'context-v20-before-after-balance-20260615';
+const CACHE = 'context-v21-server-credit-wallet-20261227';
 const STATIC = [
   '/',
   '/index.html',
@@ -9,6 +9,7 @@ const STATIC = [
   '/contatti.html',
   '/attiva.html',
   '/pagamento.html',
+  '/guida.html',
   '/blog/',
   '/blog/index.html',
   '/blog/rispondere-messaggio-difficile-senza-sembrare-aggressivo.html',
@@ -42,18 +43,20 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
 
   if (url.hostname === 'api.anthropic.com') return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
   if (e.request.method !== 'GET') return;
 
   if (e.request.mode === 'navigate') {
     e.respondWith(
       fetch(e.request)
         .then(response => {
-          const copy = response.clone();
-          caches.open(CACHE).then(cache => cache.put('/index.html', copy));
+          if (url.origin === self.location.origin && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then(cache => cache.put(e.request, copy));
+          }
           return response;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(async () => (await caches.match(e.request)) || ((url.pathname === '/' || url.pathname === '/index.html') ? await caches.match('/index.html') : null) || new Response('Pagina non disponibile offline. Riconnettiti e riprova.', {status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}}))
     );
     return;
   }

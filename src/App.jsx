@@ -1,5 +1,30 @@
 import { useState, useEffect, useRef } from "react";
 
+const normalizeLicenseKeys = keys => [...new Set(keys.filter(key=>typeof key==="string").map(key=>key.trim().toUpperCase()).filter(Boolean))];
+
+function readLicenseWallet(fallback = []) {
+  let keys = fallback;
+  let storageAvailable = true;
+  try {
+    const stored = localStorage.getItem("ctx_license_codes");
+    if (stored === null) keys = [];
+    if (stored !== null) {
+      try {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) keys = parsed;
+        else storageAvailable = false;
+      } catch { storageAvailable = false; }
+    }
+    const legacy = localStorage.getItem("ctx_license_code");
+    keys = normalizeLicenseKeys([...keys, ...(legacy ? [legacy] : [])]);
+    if (storageAvailable && (stored !== JSON.stringify(keys) || legacy)) {
+      localStorage.setItem("ctx_license_codes", JSON.stringify(keys));
+      if (legacy) localStorage.removeItem("ctx_license_code");
+    }
+  } catch { storageAvailable = false; }
+  return {keys: normalizeLicenseKeys(keys), storageAvailable};
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 // SPLASH BIOLUMINESCENTE
 // ══════════════════════════════════════════════════════════════════════════
@@ -182,9 +207,13 @@ function MainApp() {
   const [loading, setLoading]     = useState(false);
   const [copied, setCopied]       = useState(false);
   const [shareStatus, setShareStatus] = useState("");
-  const [isPro, setIsPro]         = useState(false);
-  const [credits, setCredits]     = useState(0);
-  const [hasCreditLedger, setHasCreditLedger] = useState(false);
+  const [licenseKeys, setLicenseKeys] = useState([]);
+  const [credits, setCredits]     = useState(null);
+  const [lifetime, setLifetime]   = useState(false);
+  const [creditStatus, setCreditStatus] = useState("checking");
+  const [creditMessage, setCreditMessage] = useState("");
+  const [storageMessage, setStorageMessage] = useState("");
+  const [generationError, setGenerationError] = useState("");
   const [freeUsed, setFreeUsed]   = useState(0);
   const [showPaywall, setShowPaywall] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
@@ -194,60 +223,93 @@ function MainApp() {
   const [showHistory, setShowHistory] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const textareaRef               = useRef(null);
+  const generatingRef = useRef(false);
+  const ambiguousRequestRef = useRef(null);
+  const walletRef = useRef([]);
+  const creditRequestRef = useRef(0);
+  const refreshPendingRef = useRef(false);
+  const lastBalanceRefreshRef = useRef(0);
 
   const FREE_LIMIT = 3;
   const APP_SHARE_URL = "https://con-text-app.vercel.app";
   const APP_SHARE_TEXT = "Prova ConText: trasforma i tuoi messaggi nel tono giusto, in pochi secondi.";
-  const remaining  = FREE_LIMIT - freeUsed;
+  const remaining = Math.max(0, FREE_LIMIT - freeUsed);
+  const isPro = creditStatus === "verified" && (lifetime || credits > 0);
+  const hasWallet = licenseKeys.length > 0;
 
-  function refreshCreditState(){
+  function cacheServerBalance(data){
+    setCredits(data.lifetime ? null : data.credits);
+    setLifetime(data.lifetime === true);
+    setCreditStatus("verified");
     try{
-      const storedCredits = localStorage.getItem("ctx_credits");
-      setHasCreditLedger(storedCredits !== null);
-      setCredits(Math.max(0, parseInt(storedCredits || "0", 10) || 0));
-      setIsPro(localStorage.getItem("ctx_pro")==="1");
+      localStorage.setItem("ctx_pro",data.lifetime || data.credits > 0 ? "1" : "0");
+      localStorage.setItem("ctx_credits",JSON.stringify(data.lifetime ? null : data.credits));
+    }catch{ setStorageMessage("Il browser non consente il salvataggio locale. Conserva i codici licenza: cronologia e preferenze potrebbero non restare dopo la chiusura."); }
+  }
+
+  function syncFreeCache(){
+    try{
+      const today = new Date().toISOString().slice(0,10);
+      const used = Number(localStorage.getItem("ctx_u"));
+      setFreeUsed(localStorage.getItem("ctx_d") === today && Number.isFinite(used) ? Math.min(FREE_LIMIT,Math.max(0,used)) : 0);
     }catch{}
   }
 
-  function reserveCreditForGeneration(tone){
-    if(!(tone.pro&&isPro&&hasCreditLedger)) return {reserved:false, blocked:false, previous:credits};
-    let current=credits;
-    try{ current=Math.max(0, parseInt(localStorage.getItem("ctx_credits") || String(credits), 10) || 0); }catch{}
-    if(current<=0){
-      setCredits(0);
-      try{localStorage.setItem("ctx_credits","0");}catch{}
-      setShowPaywall(true);
-      return {reserved:false, blocked:true, previous:0};
-    }
-    const nextCredits=Math.max(0, current-1);
-    setCredits(nextCredits);
-    try{localStorage.setItem("ctx_credits",String(nextCredits));}catch{}
-    return {reserved:true, blocked:false, previous:current};
+  function updateFreeRemaining(value){
+    if(!Number.isInteger(value) || value < 0 || value > FREE_LIMIT) return;
+    const used = FREE_LIMIT-value;
+    setFreeUsed(used);
+    try{
+      localStorage.setItem("ctx_u",String(used));
+      localStorage.setItem("ctx_d",new Date().toISOString().slice(0,10));
+    }catch{}
   }
 
-  function refundReservedCredit(reservation){
-    if(!reservation?.reserved) return;
-    let current=credits;
-    try{ current=Math.max(0, parseInt(localStorage.getItem("ctx_credits") || "0", 10) || 0); }catch{}
-    const restored=Math.min(current+1, reservation.previous);
-    setCredits(restored);
-    try{localStorage.setItem("ctx_credits",String(restored));}catch{}
+  async function refreshCreditState(event){
+    syncFreeCache();
+    if(generatingRef.current){ refreshPendingRef.current=true; return; }
+    if(event?.type==="focus" && Date.now()-lastBalanceRefreshRef.current<5000) return;
+    lastBalanceRefreshRef.current=Date.now();
+    const request = ++creditRequestRef.current;
+    const wallet = readLicenseWallet(walletRef.current);
+    walletRef.current=wallet.keys;
+    setLicenseKeys(wallet.keys);
+    if(!wallet.storageAvailable) setStorageMessage("Il salvataggio locale non è disponibile o contiene dati illeggibili. Conserva i codici licenza e abilita i dati del sito per ritrovarli alla riapertura.");
+    setCreditMessage("");
+    if(wallet.keys.length>20){
+      setCreditStatus("unavailable");
+      setCreditMessage("Il portafoglio supera il limite di 20 codici. Contatta il supporto: i codici salvati non sono stati eliminati.");
+      return;
+    }
+    setCreditStatus("checking");
+    try{
+      const res=await fetch("/api/credits",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({licenseKeys:wallet.keys}),cache:"no-store"});
+      const data=await res.json();
+      if(!res.ok || data.valid!==true || typeof data.lifetime!=="boolean" || (!data.lifetime && (!Number.isInteger(data.credits) || data.credits<0)) || !Array.isArray(data.licenses)) throw new Error("balance");
+      if(request!==creditRequestRef.current) return;
+      cacheServerBalance(data);
+      updateFreeRemaining(data.freeRemaining);
+      if(data.licenses.some(license=>license.valid===false)) setCreditMessage("Uno o più codici non sono validi. Il saldo mostrato include solo le licenze riconosciute; nessun codice salvato è stato eliminato.");
+    }catch{
+      if(request!==creditRequestRef.current) return;
+      setCreditStatus("unavailable");
+      setCreditMessage("Saldo non verificabile al momento. I codici sono conservati: riprova la verifica per usare i toni avanzati.");
+    }
   }
 
   useEffect(()=>{
     try{
       const h=localStorage.getItem("ctx_h");
-      const u=localStorage.getItem("ctx_u");
-      const d=localStorage.getItem("ctx_d");
-      if(h) setHistory(JSON.parse(h));
-      if(u&&d===new Date().toDateString()) setFreeUsed(parseInt(u));
-      refreshCreditState();
+      const parsed=h ? JSON.parse(h) : [];
+      if(Array.isArray(parsed)) setHistory(parsed.slice(0,50));
     }catch{}
+    refreshCreditState();
+    return ()=>{ ++creditRequestRef.current; };
   },[]);
 
   useEffect(()=>{
     const onStorage = (event)=>{
-      if(["ctx_pro","ctx_credits"].includes(event.key)) refreshCreditState();
+      if(event.key===null || ["ctx_license_codes","ctx_license_code","ctx_pro","ctx_credits","ctx_u","ctx_d"].includes(event.key)) refreshCreditState();
     };
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", refreshCreditState);
@@ -277,47 +339,94 @@ function MainApp() {
     };
   },[]);
 
-  function pickScenario(id){ setScenario(id); setText(""); setResult(""); setActiveTone(null); setStep(1); }
-  function skipScenario()  { setScenario(null); setText(""); setResult(""); setActiveTone(null); setStep(1); }
-  function goToTones()     { if(!input.trim()) return; setResult(""); setActiveTone(null); setStep(2); }
-  function restart()       { setStep(0); setScenario(null); setText(""); setResult(""); setActiveTone(null); }
+  function pickScenario(id){ if(generatingRef.current) return; setScenario(id); setText(""); setResult(""); setGenerationError(""); setActiveTone(null); setStep(1); }
+  function skipScenario()  { if(generatingRef.current) return; setScenario(null); setText(""); setResult(""); setGenerationError(""); setActiveTone(null); setStep(1); }
+  function goToTones()     { if(generatingRef.current || !input.trim()) return; setResult(""); setGenerationError(""); setActiveTone(null); setStep(2); }
+  function restart()       { if(generatingRef.current) return; setStep(0); setScenario(null); setText(""); setResult(""); setGenerationError(""); setActiveTone(null); }
 
   async function transform(tone) {
-    if(tone.pro&&!isPro){ setShowPaywall(true); return; }
-    if(tone.pro&&isPro&&hasCreditLedger&&credits<=0){ setShowPaywall(true); return; }
-    if(!tone.pro&&!isPro&&freeUsed>=FREE_LIMIT){ setShowPaywall(true); return; }
-    const creditReservation=reserveCreditForGeneration(tone);
-    if(creditReservation.blocked) return;
-    setActiveTone(tone); setLoading(true); setResult(""); setStep(3);
-    const sc=scenario?SCENARIOS.find(s=>s.id===scenario):null;
+    if(generatingRef.current || loading || !input.trim()) return;
+    const request={input:input.trim(),tone:tone.id,scenario:scenario || null,licenseKeys:[...walletRef.current].sort()};
+    const signature=JSON.stringify(request);
+    if(ambiguousRequestRef.current?.signature!==signature) ambiguousRequestRef.current=null;
+    const recovering=ambiguousRequestRef.current!==null;
+    if(!recovering && tone.pro && creditStatus!=="verified"){
+      setCreditMessage("Prima di usare un tono avanzato è necessario verificare il saldo. Riprova la verifica.");
+      return;
+    }
+    if(!recovering && tone.pro&&!isPro){ setShowPaywall(true); return; }
+    if(walletRef.current.length>20){ setCreditMessage("Il portafoglio supera il limite di 20 codici. Contatta il supporto prima di continuare."); return; }
+    generatingRef.current=true;
+    if(creditStatus==="checking") refreshPendingRef.current=true;
+    ++creditRequestRef.current;
+    setActiveTone(tone); setLoading(true); setResult(""); setGenerationError(""); setCopied(false); setStep(3);
     try{
+      if(!recovering){
+        if(!globalThis.crypto?.randomUUID) throw new Error("uuid");
+        ambiguousRequestRef.current={signature,id:globalThis.crypto.randomUUID()};
+      }
       const res=await fetch("/api/transform",{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({
-          system:`Sei un esperto di comunicazione scritta in italiano.${sc?` Contesto: ${sc.label}.`:""} Riscrivi il messaggio nel tono indicato. Rispondi SOLO con il testo riscritto. Niente virgolette, niente spiegazioni. Massimo 4 frasi. Sempre in italiano.`,
-          userMessage:`Tono: ${tone.prompt}\n\nMessaggio: "${input}"`,
-        }),
+        body:JSON.stringify({...request,requestId:ambiguousRequestRef.current.id}),
       });
       const data=await res.json();
-      const generatedText=data.content?.map(c=>c.text||"").join("").trim();
-      const text=generatedText||"Errore nella risposta.";
+      if(!data || typeof data!=="object") throw new Error("response");
+      if(!res.ok){
+        const determined=["AI_ERROR","FREE_LIMIT","CREDIT_EXHAUSTED","PRO_REQUIRED","REQUEST_COMPLETED","REQUEST_EXPIRED","REQUEST_MISMATCH"].includes(data.code);
+        const uncertain=!determined && (["REQUEST_IN_PROGRESS","REFUND_PENDING"].includes(data.code) || res.status>=500 || res.status===409);
+        if(!uncertain) ambiguousRequestRef.current=null;
+        const messages={
+          CREDIT_EXHAUSTED:"I crediti sono esauriti. Attiva un nuovo pacchetto oppure usa i toni base con le prove gratuite ancora disponibili.",
+          FREE_LIMIT:"Hai esaurito le 3 prove gratuite di oggi. Torna domani oppure attiva un pacchetto crediti.",
+          PRO_REQUIRED:"Per questo tono avanzato serve un codice verificato con crediti disponibili o una licenza illimitata.",
+          AI_ERROR:"Il servizio AI non ha completato la riscrittura. Nessun testo generato: riprova tra poco.",
+          REQUEST_IN_PROGRESS:"Questa richiesta è già in elaborazione. Attendi, poi premi Riprova senza cambiare messaggio o impostazioni: sarà riutilizzata la stessa richiesta, senza un nuovo addebito.",
+          REQUEST_COMPLETED:"Questa richiesta risulta completata, ma la risposta non è più recuperabile: il recupero è disponibile per 5 minuti. Verifica il saldo; premendo Riprova avvierai una nuova riscrittura, con eventuale nuovo addebito.",
+          REQUEST_EXPIRED:"La richiesta precedente è scaduta e non può essere completata. Verifica il saldo; premendo Riprova avvierai una nuova riscrittura, con eventuale nuovo addebito.",
+          REQUEST_MISMATCH:"I dati non corrispondono alla richiesta precedente. Controlla messaggio e impostazioni: premendo Riprova avvierai una nuova riscrittura, con eventuale nuovo addebito.",
+          REFUND_PENDING:"La riscrittura non è riuscita e il ripristino del credito è in attesa. Il saldo può essere ripristinato entro 2 minuti alla successiva verifica. Attendi e verifica il saldo; Riprova manterrà la stessa richiesta, senza un nuovo addebito.",
+        };
+        setGenerationError(messages[data.code] || (uncertain ? "Il servizio è temporaneamente indisponibile e l'esito non è confermato. Premi Riprova entro 5 minuti senza cambiare messaggio o impostazioni per recuperare la stessa risposta senza un nuovo addebito. Non chiudere o ricaricare la pagina." : res.status===429 ? "Troppe richieste ravvicinate. Attendi un momento e riprova." : res.status===402 ? "Non ci sono crediti o prove gratuiti disponibili per questo tono. Verifica il saldo o attiva un pacchetto." : "Non è stato possibile completare la riscrittura. Controlla il testo e riprova; se il problema continua, contatta il supporto."));
+        if(data.code==="FREE_LIMIT") updateFreeRemaining(0);
+        if(["CREDIT_EXHAUSTED","PRO_REQUIRED","REFUND_PENDING","REQUEST_EXPIRED"].includes(data.code) || res.status===409){
+          setCreditStatus("checking");
+          refreshPendingRef.current=true;
+        }
+        return;
+      }
+      const text=Array.isArray(data.content) ? data.content.filter(c=>c?.type==="text" && typeof c.text==="string").map(c=>c.text).join("").trim() : "";
+      if(!text){
+        setGenerationError("Il servizio AI ha restituito un testo vuoto o una risposta incompleta. Premi Riprova senza cambiare messaggio o impostazioni: sarà riutilizzata la stessa richiesta, senza un nuovo addebito.");
+        return;
+      }
+      ambiguousRequestRef.current=null;
       setResult(text);
-      if(tone.pro&&isPro&&hasCreditLedger&&!generatedText){
-        refundReservedCredit(creditReservation);
+      updateFreeRemaining(data.freeRemaining);
+      if(typeof data.lifetime==="boolean" && (data.lifetime || (Number.isInteger(data.credits) && data.credits>=0))){
+        cacheServerBalance(data);
+        setCreditMessage("");
+      }else if(walletRef.current.length){
+        setCreditStatus("unavailable");
+        setCreditMessage("Riscrittura completata, ma saldo non disponibile. Riprova la verifica prima di usare altri toni avanzati.");
       }
-      if(isPro){
+      if(walletRef.current.length){
         const entry={id:Date.now(),date:new Date().toLocaleString("it-IT"),original:input,tone:tone.label,result:text};
-        const nh=[entry,...history].slice(0,50);
-        setHistory(nh);
-        try{localStorage.setItem("ctx_h",JSON.stringify(nh));}catch{}
+        setHistory(previous=>{
+          const next=[entry,...previous].slice(0,50);
+          try{localStorage.setItem("ctx_h",JSON.stringify(next));}catch{}
+          return next;
+        });
       }
-      if(!tone.pro){
-        const n=freeUsed+1; setFreeUsed(n);
-        try{localStorage.setItem("ctx_u",n);localStorage.setItem("ctx_d",new Date().toDateString());}catch{}
-      }
-    }catch{ refundReservedCredit(creditReservation); setResult("Errore di connessione. Riprova."); }
-    setLoading(false);
+    }catch(error){
+      if(error?.message==="uuid") ambiguousRequestRef.current=null;
+      setGenerationError(error?.message==="uuid" ? "Questo browser non supporta l'invio sicuro della richiesta. Aggiornalo e apri ConText tramite HTTPS." : "Connessione interrotta o risposta illeggibile: non possiamo confermare l'esito. Premi Riprova entro 5 minuti senza cambiare messaggio o impostazioni per recuperare la stessa risposta senza un nuovo addebito. Non chiudere o ricaricare la pagina.");
+      if(walletRef.current.length){ setCreditStatus("unavailable"); refreshPendingRef.current=true; }
+    }finally{
+      generatingRef.current=false;
+      setLoading(false);
+      if(refreshPendingRef.current){ refreshPendingRef.current=false; refreshCreditState(); }
+    }
   }
 
   async function installApp(){
@@ -491,15 +600,15 @@ function MainApp() {
           <a className="top-link" onClick={()=>setMobileMenuOpen(false)} href="/attiva.html" target="_blank" rel="noopener noreferrer" title="Attiva un codice ConText">Attiva</a>
           <button className="top-link" onClick={()=>{ shareApp(); setMobileMenuOpen(false); }} title="Condividi ConText con altre persone" style={{color:shareStatus?"var(--teal)":"var(--sub)",borderColor:shareStatus?"#3ecfbe55":"var(--border)",background:shareStatus?"#3ecfbe10":"rgba(15,15,28,.72)"}}>{shareStatus||"Condividi"}</button>
           <button className="top-link" onClick={()=>{ setShowInstall(true); setMobileMenuOpen(false); }} title="Installa ConText come app">Installa</button>
-          {isPro&&(
+          {(hasWallet || history.length>0)&&(
             <button className="history-pill" onClick={()=>{ setShowHistory(h=>!h); setMobileMenuOpen(false); }} style={{background:showHistory?"#c8a84b18":"rgba(15,15,28,.72)",borderColor:showHistory?"#c8a84b55":"var(--border)",color:showHistory?"var(--gold)":"var(--sub)"}}>↺ Storia</button>
           )}
-          {isPro&&hasCreditLedger&&(
-            <div className="free-pill" style={{color:credits>0?"var(--teal)":"var(--red)"}} title="Crediti residui per i toni avanzati">{credits} crediti</div>
+          {hasWallet&&(
+            <div className="free-pill" style={{color:isPro?"var(--teal)":"var(--gold)"}} title="Saldo verificato dal server, condiviso tra i dispositivi">{creditStatus!=="verified" ? "Saldo da verificare" : lifetime ? "Illimitato" : `${credits} crediti`}</div>
           )}
-          {!isPro&&<div className="free-pill">{remaining} gratis oggi</div>}
+          {!isPro&&<div className="free-pill" title="Indicazione locale: la disponibilità effettiva è verificata dal server">{remaining} gratis oggi</div>}
           <button onClick={()=>{ setShowPaywall(true); setMobileMenuOpen(false); }} className="credit-pill" style={{background:isPro?"var(--gold)":"#c8a84b10",color:isPro?"#07070e":"var(--gold)"}}>
-            {isPro ? (hasCreditLedger ? "RICARICA" : "✓ CREDITI") : "CREDITI"}
+            {isPro ? (lifetime ? "✓ ILLIMITATO" : "RICARICA") : "CREDITI"}
           </button>
         </nav>
       </div>
@@ -576,7 +685,7 @@ function MainApp() {
       <section className="info-grid" aria-label="Garanzie ConText">
         {[
           ["Nessun account", "Puoi capire subito se l'app ti serve, senza registrazione iniziale."],
-          ["Crediti chiari", "I toni avanzati usano crediti, senza abbonamento e senza scadenza."],
+          ["Crediti chiari", "1 credito per riscrittura riuscita, in qualsiasi tono. Senza abbonamento né scadenza."],
           ["Installabile", "Puoi aggiungerla alla schermata Home e usarla come piccola app."],
         ].map(([title,body])=>(
           <div key={title} className="info-card"><div className="info-card-title">{title}</div><div className="info-card-body">{body}</div></div>
@@ -632,24 +741,23 @@ function MainApp() {
 
       <div className="section-kicker">Passo 3</div>
       <h2 className="section-heading">Che impressione vuoi dare?</h2>
-      <p className="helper">Tocca un tono: ConText trasforma subito il messaggio. I toni base consumano le prove gratuite giornaliere; quelli avanzati usano crediti.</p>
+      <p className="helper">Tocca un tono: ogni riscrittura riuscita usa 1 credito, anche nei toni base, se hai un saldo disponibile. Senza saldo puoi usare fino a 3 prove gratuite al giorno sui toni base, condivise sulla stessa rete e rinnovate a mezzanotte UTC. Le licenze illimitate verificate non consumano crediti.</p>
 
-      <div className="tone-section-title">Toni base — gratuiti</div>
+      <div className="tone-section-title">Toni base — anche con prove gratuite</div>
       <div className="tone-grid">
         {ALL_TONES.filter(t=>!t.pro).map(tone=>(
-          <button key={tone.id} className="tone-card" onClick={()=>transform(tone)} style={{background:`${tone.color}10`,border:`1px solid ${tone.color}40`}}>
+          <button key={tone.id} className="tone-card" disabled={loading} onClick={()=>transform(tone)} style={{background:`${tone.color}10`,border:`1px solid ${tone.color}40`}}>
             <div className="tone-icon" style={{color:tone.color}}>{tone.icon}</div>
             <div className="tone-label">{tone.label}</div>
           </button>
         ))}
       </div>
 
-      <div className="tone-section-title" style={{color:"var(--gold)",marginTop:30}}>Toni avanzati {!isPro&&<span style={{color:"var(--sub)",letterSpacing:0,textTransform:"none"}}>— usa crediti per sbloccare</span>} {isPro&&hasCreditLedger&&<span style={{color:credits>0?"var(--teal)":"var(--red)",letterSpacing:0,textTransform:"none"}}>— {credits} crediti residui</span>}</div>
+      <div className="tone-section-title" style={{color:"var(--gold)",marginTop:30}}>Toni avanzati <span style={{color:isPro?"var(--teal)":"var(--sub)",letterSpacing:0,textTransform:"none"}}>— {creditStatus!=="verified" ? "verifica saldo necessaria" : lifetime ? "licenza illimitata" : hasWallet ? `${credits} crediti residui` : "usa crediti per sbloccare"}</span></div>
       <div className="tone-grid">
         {ALL_TONES.filter(t=>t.pro).map(tone=>(
-          <button key={tone.id} className="tone-card" onClick={()=>transform(tone)} style={{background:isPro?`${tone.color}10`:"rgba(15,15,28,.82)",border:`1px solid ${isPro?tone.color+"40":"var(--border)"}`,opacity:isPro&&(!hasCreditLedger||credits>0)?1:.52}}>
-            {!isPro&&<div className="tone-badge">CREDITI</div>}
-            {isPro&&hasCreditLedger&&credits<=0&&<div className="tone-badge" style={{color:"var(--red)",borderColor:"#e05c6b40"}}>ESAURITI</div>}
+          <button key={tone.id} className="tone-card" disabled={loading || creditStatus!=="verified"} onClick={()=>transform(tone)} style={{background:isPro?`${tone.color}10`:"rgba(15,15,28,.82)",border:`1px solid ${isPro?tone.color+"40":"var(--border)"}`,opacity:isPro?1:.52}}>
+            {!isPro&&<div className="tone-badge">{creditStatus!=="verified" ? "VERIFICA" : hasWallet && credits===0 ? "ESAURITI" : "CREDITI"}</div>}
             <div className="tone-icon" style={{color:isPro?tone.color:"#8f8fa8"}}>{tone.icon}</div>
             <div className="tone-label" style={{color:isPro?"var(--text)":"#5b586d"}}>{tone.label}</div>
           </button>
@@ -662,7 +770,7 @@ function MainApp() {
   const step3 = (
     <div className="fade screen narrow">
       <div className="section-kicker">Passo 4</div>
-      <h2 className="section-heading">{loading?"Sto riscrivendo...":"Messaggio pronto."}</h2>
+      <h2 className="section-heading">{loading?"Sto riscrivendo...":generationError?"Riscrittura non completata.":"Messaggio pronto."}</h2>
       {activeTone&&<p className="helper" style={{color:activeTone.color,letterSpacing:".12em",textTransform:"uppercase",marginBottom:20}}>{activeTone.icon} tono {activeTone.label}</p>}
 
       {loading?(
@@ -673,10 +781,14 @@ function MainApp() {
       ):(
         <>
           <div className="result-card" style={{border:`1px solid ${activeTone?.color+"45"||"var(--border)"}`,borderLeft:`4px solid ${activeTone?.color||"var(--gold)"}`}}>
-            <p className="result-text">{result}</p>
+            {generationError ? <p className="helper" role="alert" style={{color:"var(--red)",marginBottom:0}}>{generationError}</p> : <p className="result-text">{result}</p>}
+            {generationError&&<div style={{display:"flex",gap:18,flexWrap:"wrap"}}>
+              {activeTone&&<button className="text-link" onClick={()=>transform(activeTone)}>Riprova</button>}
+              <button className="text-link" onClick={refreshCreditState} disabled={creditStatus==="checking"}>Verifica saldo e prove gratuite</button>
+            </div>}
           </div>
           <div className="action-grid">
-            <button onClick={copyResult} className="ghost-btn" style={{background:copied?"#3ecfbe18":"rgba(15,15,28,.76)",borderColor:copied?"var(--teal)":"var(--border)",color:copied?"var(--teal)":"var(--sub)"}}>{copied?"✓ Copiato":"Copia testo"}</button>
+            <button onClick={copyResult} disabled={!result || !!generationError} className="ghost-btn" style={{background:copied?"#3ecfbe18":"rgba(15,15,28,.76)",borderColor:copied?"var(--teal)":"var(--border)",color:copied?"var(--teal)":"var(--sub)"}}>{copied?"✓ Copiato":"Copia testo"}</button>
             <button onClick={()=>setStep(2)} className="ghost-btn">← Altro tono</button>
           </div>
           <button onClick={restart} className="wide-cta">+ Nuovo messaggio</button>
@@ -754,8 +866,8 @@ function MainApp() {
     <div style={{position:"fixed",inset:0,background:"#000000e8",zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setShowPaywall(false)}>
       <div className="fade" onClick={e=>e.stopPropagation()} style={{background:"#0c0c18",border:"1px solid #c8a84b40",borderRadius:4,padding:32,maxWidth:400,width:"100%"}}>
         <div style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"8px",color:"var(--gold)",letterSpacing:".3em",marginBottom:10}}>◆ CREDITI CONTEXT</div>
-        <h2 style={{fontFamily:"'Cormorant Garamond',serif",fontSize:26,fontWeight:300,color:"var(--text)",marginBottom:10}}>{isPro&&hasCreditLedger&&credits<=0 ? "Crediti esauriti" : "Sblocca i toni avanzati con i crediti"}</h2>
-        <p style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"10px",color:"var(--sub)",lineHeight:1.8,marginBottom:22}}>{isPro&&hasCreditLedger&&credits<=0 ? "Hai terminato i crediti disponibili su questo dispositivo. Ricarica con un nuovo pacchetto per continuare a usare i toni avanzati: nessun abbonamento, nessuna scadenza." : "Hai usato le 3 trasformazioni gratuite di oggi, oppure hai scelto un tono avanzato. Torna domani o usa crediti: nessun abbonamento, nessuna scadenza."}</p>
+        <h2 style={{fontFamily:"'Cormorant Garamond',serif",fontSize:26,fontWeight:300,color:"var(--text)",marginBottom:10}}>{hasWallet&&creditStatus==="verified"&&!lifetime&&credits===0 ? "Crediti esauriti" : "Sblocca i toni avanzati con i crediti"}</h2>
+        <p style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"10px",color:"var(--sub)",lineHeight:1.8,marginBottom:22}}>I pacchetti sbloccano tutti i toni. Ogni riscrittura riuscita usa 1 credito, in qualsiasi tono; errori e testi vuoti non consumano crediti. Senza saldo restano le 3 prove giornaliere sui toni base. Il saldo è legato al codice, non al dispositivo: nessun abbonamento, nessun rinnovo automatico, nessuna scadenza.</p>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:22}}>
           {[["◆","9 toni"],["∿","Toni avanzati"],["↺","Nessun abbonamento"],["∞","Senza scadenza"]].map(([ic,lb])=>(
             <div key={lb} style={{background:"#111120",border:"1px solid var(--border)",borderRadius:3,padding:12}}>
@@ -783,7 +895,13 @@ function MainApp() {
     <div className="app-shell">
       <style>{css}</style>
       {header}
-      {isPro&&step===0&&<div className="pro-banner" style={{background:hasCreditLedger&&credits<=0?"#e05c6b0d":"#c8a84b0d",borderBottomColor:hasCreditLedger&&credits<=0?"#e05c6b22":"#c8a84b20",color:hasCreditLedger&&credits<=0?"var(--red)":"var(--gold)"}}>◆ {hasCreditLedger ? `${credits} CREDITI RESIDUI` : "MODALITÀ CREDITI"} — {hasCreditLedger&&credits<=0 ? "RICARICA PER USARE I TONI AVANZATI" : "TONI AVANZATI ATTIVI"}</div>}
+      {hasWallet&&creditStatus==="verified"&&step===0&&<div className="pro-banner" style={{background:isPro?"#c8a84b0d":"#e05c6b0d",color:isPro?"var(--gold)":"var(--red)"}}>◆ {lifetime ? "LICENZA ILLIMITATA VERIFICATA" : `${credits} CREDITI RESIDUI — ${credits>0 ? "TUTTI I TONI DISPONIBILI" : "RICARICA PER USARE I TONI AVANZATI"}`}</div>}
+      {(creditStatus!=="verified" || creditMessage || storageMessage)&&<div className="step-wrap"><div className="step-card" role="status">
+        {creditStatus!=="verified"&&<p className="helper" style={{marginBottom:8}}>{creditStatus==="checking" ? "Verifica del saldo e delle prove gratuite in corso..." : "Saldo e prove gratuite da verificare. I toni avanzati richiedono una licenza confermata dal server."}</p>}
+        {creditMessage&&<p className="helper" style={{marginBottom:8}}>{creditMessage}</p>}
+        {storageMessage&&<p className="helper" style={{marginBottom:8,color:"var(--gold)"}}>{storageMessage}</p>}
+        <button className="text-link" onClick={refreshCreditState} disabled={loading || creditStatus==="checking"}>Riprova verifica saldo</button>
+      </div></div>}
       {stepBar}
       <div style={{paddingBottom:40}}>
         {step===0&&step0}

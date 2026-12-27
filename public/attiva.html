@@ -13,27 +13,78 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;600&family=JetBrains+Mono:wght@300;400;600;700&display=swap" rel="stylesheet">
   <script>
+let activating=false;
+function readWallet(){
+  const raw=localStorage.getItem('ctx_license_codes');
+  const parsed=raw===null ? [] : JSON.parse(raw);
+  if(!Array.isArray(parsed)) throw new Error('storage');
+  const legacy=localStorage.getItem('ctx_license_code');
+  return [...new Set([...parsed,...(legacy ? [legacy] : [])].filter(code=>typeof code==='string').map(code=>code.trim().toUpperCase()).filter(Boolean))];
+}
+function activationMessage(text,success=false){
+  const out=document.getElementById('out');
+  out.textContent=text;
+  out.style.borderColor=success ? '#3ecfbe55' : '#e05c6b55';
+  out.style.color=success ? '#3ecfbe' : '#e05c6b';
+}
 async function activate(){
-  const code=(document.getElementById('code').value||'').trim();
+  if(activating) return;
+  const code=(document.getElementById('code').value||'').trim().toUpperCase();
   const out=document.getElementById('out');
   if(!code){ out.textContent='Inserisci il codice ricevuto dopo l’acquisto.'; return; }
+  activating=true;
+  const button=document.getElementById('activate-button');
+  button.disabled=true;
+  button.textContent='Verifica in corso...';
   out.textContent='Verifico il codice...';
   out.style.borderColor='#c8a84b55'; out.style.color='#e7dcae';
   try{
-    const res=await fetch('/api/verify-license',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({licenseKey:code})});
+    const res=await fetch('/api/verify-license',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({licenseKey:code}),cache:'no-store'});
     const data=await res.json();
-    if(data.valid){
-      localStorage.setItem('ctx_pro','1');
-      localStorage.setItem('ctx_license_code',code);
-      out.textContent='Codice riconosciuto. Riapri ConText: i toni avanzati saranno attivi su questo dispositivo.';
-      out.style.borderColor='#3ecfbe55'; out.style.color='#3ecfbe';
-    }else{
-      out.textContent=data.error || 'Codice non riconosciuto. Controlla di averlo scritto correttamente o contatta il supporto.';
-      out.style.borderColor='#e05c6b55'; out.style.color='#e05c6b';
+    if(!res.ok) throw new Error('service');
+    if(data.valid!==true){
+      activationMessage(data.error || 'Codice non riconosciuto. Controlla di averlo copiato correttamente. I codici già salvati non sono stati modificati.');
+      return;
     }
-  }catch(e){
-    out.textContent='Non riesco a verificare il codice adesso. Riprova o contatta il supporto.';
-    out.style.borderColor='#e05c6b55'; out.style.color='#e05c6b';
+    if(typeof data.licenseKey!=='string' || !data.licenseKey.trim() || typeof data.lifetime!=='boolean' || (!data.lifetime && (!Number.isInteger(data.credits) || data.credits<0 || ![50,200,500].includes(data.packCredits)))) throw new Error('service');
+    const canonical=data.licenseKey.trim().toUpperCase();
+    let wallet;
+    let alreadySaved;
+    try{
+      wallet=readWallet();
+      alreadySaved=wallet.includes(canonical);
+      if(!alreadySaved && wallet.length>=20){
+        activationMessage('Puoi salvare al massimo 20 codici su questo dispositivo. Nessun codice è stato cancellato: contatta il supporto.');
+        return;
+      }
+      wallet=[...new Set([...wallet,canonical])];
+      localStorage.setItem('ctx_license_codes',JSON.stringify(wallet));
+      localStorage.removeItem('ctx_license_code');
+    }catch{
+      activationMessage('Codice valido, ma non posso salvare il portafoglio: il browser blocca i dati del sito oppure i dati locali sono illeggibili. Abilita il salvataggio e riprova. Non cancellare i codici precedenti; conserva questo codice. Nessun credito è stato consumato.');
+      return;
+    }
+    const pack=data.lifetime ? 'Licenza illimitata verificata.' : `Pacchetto da ${data.packCredits} crediti: ${data.credits} crediti residui su questo codice.`;
+    out.textContent=`${alreadySaved ? 'Codice già presente.' : 'Codice aggiunto al portafoglio.'} ${pack} Verifico il saldo totale...`;
+    try{
+      const balanceRes=await fetch('/api/credits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({licenseKeys:wallet}),cache:'no-store'});
+      const balance=await balanceRes.json();
+      if(!balanceRes.ok || balance.valid!==true || typeof balance.lifetime!=='boolean' || (!balance.lifetime && (!Number.isInteger(balance.credits) || balance.credits<0))) throw new Error('balance');
+      let cacheNotice='';
+      try{
+        localStorage.setItem('ctx_pro',balance.lifetime || balance.credits>0 ? '1' : '0');
+        localStorage.setItem('ctx_credits',JSON.stringify(balance.lifetime ? null : balance.credits));
+      }catch{ cacheNotice=' La cache del saldo non è stata salvata; ConText lo verificherà nuovamente.'; }
+      activationMessage(`${alreadySaved ? 'Codice già presente.' : 'Codice aggiunto al portafoglio.'} ${pack} Saldo totale del portafoglio: ${balance.lifetime ? 'illimitato' : `${balance.credits} crediti`}. Riattivare lo stesso codice, qui o su un altro dispositivo, non duplica né ripristina il saldo. I precedenti pacchetti restano nel portafoglio. Riapri ConText.${cacheNotice}`,true);
+    }catch{
+      activationMessage(`Codice salvato. ${pack} Il saldo totale non è verificabile al momento: riapri ConText e riprova la verifica. Non serve riattivare il codice e nessun pacchetto precedente è stato cancellato.`);
+    }
+  }catch{
+    activationMessage('Il servizio di verifica non è disponibile al momento. Riprova più tardi: i codici già salvati non sono stati modificati.');
+  }finally{
+    activating=false;
+    button.disabled=false;
+    button.textContent='Attiva su questo dispositivo';
   }
 }
 </script>
@@ -59,7 +110,7 @@ async function activate(){
 </head>
 <body>
 <header><div class="top"><a class="brand" href="/"><div class="mark">C</div><div><div class="kicker">Tone Intelligence</div><div class="name">Con<em>Text</em></div></div></a><nav><a href="/blog/index.html">Blog</a><a href="/guida.html">Guida</a><a href="/crediti.html">Crediti</a><a class="primary" href="/">Apri l'app</a></nav></div></header>
-<main><div class="eyebrow">Attivazione</div><h1>Attiva ConText <span>Pro</span></h1><p>Questa pagina abilita il dispositivo dopo un acquisto o un codice fornito manualmente. La pagina verifica il codice con il backend del sito. Quando il codice è valido, ConText abilita i toni avanzati su questo dispositivo.</p><div class="card"><label for="code">Codice attivazione</label><input id="code" placeholder="Incolla qui il codice licenza" autocomplete="off" /><button class="btn" type="button" onclick="activate()">Attiva su questo dispositivo</button><div id="out" class="notice" style="margin-top:18px">Inserisci il codice ricevuto dopo l’acquisto.</div></div><div class="grid"><div class="card"><h3>Cosa sblocca</h3><p>Toni avanzati, cronologia locale e percorso premium nell’app installabile.</p></div><div class="card"><h3>Nota importante</h3><p>La verifica server-side è predisposta. Se un codice non viene riconosciuto, controlla di averlo copiato correttamente o contatta il supporto.</p></div></div><a class="btn secondary" href="/">Riapri ConText</a></main>
+<main><div class="eyebrow">Attivazione</div><h1>Attiva ConText <span>Pro</span></h1><p>Inserisci il codice ricevuto dopo l’acquisto: viene verificato dal server e aggiunto al portafoglio locale, senza cancellare i pacchetti precedenti. Il saldo è legato al codice e puoi recuperarlo su altri dispositivi riattivando lo stesso codice. L’attivazione non consuma crediti e non ripristina quelli già usati.</p><div class="card"><form onsubmit="event.preventDefault(); activate();"><label for="code">Codice attivazione</label><input id="code" placeholder="Incolla qui il codice licenza" autocomplete="off" autocapitalize="characters" spellcheck="false" /><button id="activate-button" class="btn" type="submit">Attiva su questo dispositivo</button></form><div id="out" class="notice" role="status" aria-live="polite" style="margin-top:18px">Inserisci il codice ricevuto dopo l’acquisto.</div></div><div class="grid"><div class="card"><h3>Cosa sblocca</h3><p>Con crediti disponibili accedi a tutti i toni. Ogni riscrittura riuscita, in qualsiasi tono, usa 1 credito; errori e risposte vuote non consumano crediti. La cronologia resta solo sul dispositivo.</p></div><div class="card"><h3>Conserva il codice</h3><p>I crediti non scadono. Riattivare lo stesso codice non duplica il saldo. Conserva ogni codice come una chiave personale e non condividerlo: chi lo possiede può utilizzare il saldo. Nessun abbonamento né rinnovo automatico.</p></div></div><a class="btn secondary" href="/">Riapri ConText</a></main>
 <footer><a href="/">ConText</a> · <a href="/privacy.html">Privacy</a> · <a href="/termini.html">Termini</a> · <a href="/contatti.html">Contatti</a> · <a href="/attiva.html">Attiva codice</a><br>© 2026 ConText — Tone Intelligence</footer>
 </body>
 </html>
