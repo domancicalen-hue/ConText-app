@@ -61,6 +61,9 @@ test('Every tone rejects plausible invented details, accidental reframing and va
     assert.match(system, /"buttano" non diventa "cadono"/);
     assert.match(system, /La richiesta deve nominare il comportamento da cambiare/);
     assert.match(system, /"continuamente", "ricorrente" o "da troppo tempo"/);
+    assert.match(system, /Conserva il verbo del comportamento contestato anche nella richiesta/);
+    assert.match(system, /Elimina l'insulto, non la responsabilità descritta/);
+    assert.match(system, /Vi chiedo di non lasciare più le borse davanti alla mia porta/);
   }
   assert.match(TONES.strategic.prompt, /NON inventare una spiegazione del problema/);
   assert.match(TONES.strategic.prompt, /non sostituirla con un generico/);
