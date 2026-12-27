@@ -20,6 +20,8 @@ for (const tone of [...base, ...pro]) {
     assert.match(system, /Non aggiungere fatti, contesti, conseguenze/);
     assert.match(system, /una o due frasi/);
     assert.match(system, /non esiste una lunghezza minima/);
+    assert.match(system, /"sempre" non diventa "spesso" o "a volte"/);
+    assert.match(system, /comportamento sia il suo effetto sul mittente, mantieni entrambi/);
     assert.match(system, /La fedeltà viene prima/);
     assert.match(system, /Sempre in italiano/);
     assert.match(system, /SOLO con il testo riscritto/);
