@@ -25,12 +25,12 @@ for (const tone of [...base, ...pro]) {
     assert.match(system, /La fedeltà viene prima/);
     assert.match(system, /Sempre in italiano/);
     assert.match(system, /SOLO con il testo riscritto/);
-    assert.match(system, /Esempio del registro richiesto, non del contenuto da riutilizzare/);
-    assert.match(system, /Rendi il tono riconoscibile senza alterare le informazioni/);
+    assert.match(system, /non copiarne fatti o parole nel messaggio reale/);
     assert.match(system, /insulti, parolacce, etichette personali/);
     assert.match(system, /non sono fatti da preservare/);
     assert.match(system, /Non tradurre un insulto in un ordine aggressivo/);
-    assert.match(system, /non aggiungere "sempre", "mai" o "apposta"/);
+    assert.match(system, /Non aggiungere frequenze o intenzioni non dichiarate/);
+    assert.match(system, /Mantieni singolare e plurale del destinatario/);
     assert.equal(system.includes('Massimo 4 frasi'), false);
     assert.deepEqual(messages.map(message => message.role), ['user', 'assistant', 'user']);
     assert.match(JSON.parse(messages[0].content).messaggio, /cartacce nel cortile/);
@@ -41,15 +41,15 @@ for (const tone of [...base, ...pro]) {
 }
 
 test('Strategic focuses on a practical outcome instead of an aggressive or merely polite command', () => {
-  const {system} = buildRewriteMessages('Mi buttano le briciole sul terrazzo, siete ignoranti.', 'strategic');
+  const {system, messages} = buildRewriteMessages('Mi buttano le briciole sul terrazzo, siete ignoranti.', 'strategic');
   assert.match(TONES.strategic.prompt, /rendendo facile collaborare/);
   assert.match(TONES.strategic.prompt, /richiesta praticabile, calma e rispettosa/);
-  assert.match(TONES.strategic.prompt, /un ordine secco non è una strategia/);
-  assert.match(TONES.strategic.prompt, /né un'intimazione equivalente/);
-  assert.match(TONES.strategic.prompt, /Nessuna minaccia/);
+  assert.match(TONES.strategic.prompt, /ordine secco non è una strategia/);
+  assert.match(TONES.strategic.prompt, /Niente minacce, conseguenze, spiegazioni o soluzioni inventate/);
+  assert.match(TONES.strategic.prompt, /non occorre inventare una trattativa/);
   assert.match(system, /limite indicativo, non un obiettivo da raggiungere/);
   assert.match(system, /Se è rimasto soltanto un rimprovero o un ordine, riscrivilo/);
-  assert.match(system, /Le continue interruzioni non mi lasciano finire: possiamo parlare uno alla volta/);
+  assert.match(messages[1].content, /potete evitare di buttarle/);
 });
 
 test('Assertive remains firm but explicitly rejects escalation and Socratic avoids accusatory questions', () => {
@@ -62,15 +62,12 @@ test('Every tone rejects plausible invented details, accidental reframing and va
   for (const tone of Object.keys(TONES)) {
     const {system} = buildRewriteMessages('Mi buttano le briciole sul terrazzo.', tone);
     assert.match(system, /Non inventare neppure dettagli plausibili/);
-    assert.match(system, /"buttano" non diventa "cadono"/);
+    assert.match(system, /Non trasformare un'azione descritta in un incidente/);
     assert.match(system, /La richiesta deve nominare il comportamento da cambiare/);
-    assert.match(system, /"continuamente", "ricorrente" o "da troppo tempo"/);
+    assert.match(system, /Non spiegare perché qualcosa è un problema se il testo non lo dice/);
     assert.match(system, /Conserva il verbo del comportamento contestato anche nella richiesta/);
     assert.match(system, /Elimina l'insulto, non la responsabilità descritta/);
-    assert.match(system, /Vi chiedo di non lasciare più le borse davanti alla mia porta/);
   }
-  assert.match(TONES.strategic.prompt, /NON inventare una spiegazione del problema/);
-  assert.match(TONES.strategic.prompt, /non sostituirla con un generico/);
 });
 
 test('The friendly tone no longer assumes a workplace or promises help', () => {
@@ -82,10 +79,10 @@ test('The friendly tone no longer assumes a workplace or promises help', () => {
 
 test('Brief message guidance scales without requiring padding or reducing it to an order', () => {
   const tiny = buildRewriteMessages('Ciao.', 'friendly').system;
-  assert.match(tiny, /circa 24 parole è un limite indicativo/);
+  assert.match(tiny, /Circa 24 parole è un limite indicativo/);
   assert.match(tiny, /senza ridurlo a un ordine secco/);
   assert.match(tiny, /La sintesi non deve sacrificare il senso/);
-  assert.match(buildRewriteMessages(Array(40).fill('parola').join(' '), 'professional').system, /circa 50 parole è un limite indicativo/);
+  assert.match(buildRewriteMessages(Array(40).fill('parola').join(' '), 'professional').system, /Circa 50 parole è un limite indicativo/);
 });
 
 test('Long messages preserve details rather than forcing everything into two sentences', () => {
