@@ -1,20 +1,8 @@
 import { prepare, sendError } from '../lib/http.js';
 import { ServiceError, digest, throttle, anonymousWallet, creditOperation, requestKey, finishOperation, encryptResult, decryptResult } from '../lib/credit-store.js';
 import { licenseKeysFrom, verifyLicenses } from '../lib/licenses.js';
+import { TONES, SCENARIOS, buildRewriteMessages } from '../lib/rewrite-prompt.js';
 
-const TONES = Object.freeze({
-  professional: {pro: false, prompt: 'professionale: formale, preciso, rispettoso. Niente colloquialismi.'},
-  friendly: {pro: false, prompt: 'amichevole: caldo, naturale, come un collega fidato.'},
-  diplomatic: {pro: false, prompt: 'diplomatico: neutro, equilibrato, lascia porte aperte.'},
-  assertive: {pro: true, prompt: 'assertivo: diretto, fermo, nessuna scusa. Frasi brevi.'},
-  empathetic: {pro: true, prompt: 'empatico: riconosce prima il punto di vista altrui, poi il proprio.'},
-  socratic: {pro: true, prompt: 'socratico: usa domande intelligenti invece di affermazioni.'},
-  stoic: {pro: true, prompt: 'stoico: minimalista, freddo, solo fatti essenziali.'},
-  strategic: {pro: true, prompt: 'strategico: ogni frase calibrata per ottenere un effetto preciso.'},
-  ironic: {pro: true, prompt: 'ironico elegante: sottile, mai volgare. Intelligente e distante.'},
-});
-const SCENARIOS = Object.freeze({review: 'Rispondere a una critica', raise: 'Chiedere quello che meriti',
-  late: 'Scusarsi con classe', refuse: 'Rifiutare con eleganza', feedback: 'Dire una cosa scomoda', followup: 'Se nessuno risponde...'});
 const REQUEST_ERRORS = {
   CREDIT_EXHAUSTED: 'Hai esaurito i crediti. Attiva un nuovo pacchetto per continuare con i toni avanzati.',
   PRO_REQUIRED: 'Per questo tono serve un pacchetto crediti attivo.',
@@ -59,15 +47,13 @@ export default async function handler(req, res) {
     // Only a confirmed owner may roll back. An uncertain reserve must not cancel
     // another invocation's pending request; stale reservations recover after 120s.
     reservation = operation;
-    const context = scenario ? ` Contesto: ${SCENARIOS[scenario]}.` : '';
+    const rewrite = buildRewriteMessages(input, toneId, scenario);
     try {
       const response = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST', headers: {'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY,
           'anthropic-version': '2023-06-01'},
         signal: AbortSignal.timeout(35000),
-        body: JSON.stringify({model: 'claude-sonnet-4-6', max_tokens: 600,
-          system: `Sei un esperto di comunicazione scritta in italiano.${context} Riscrivi il messaggio nel tono indicato. Rispondi SOLO con il testo riscritto. Niente virgolette, niente spiegazioni. Massimo 4 frasi. Sempre in italiano.`,
-          messages: [{role: 'user', content: `Tono: ${tone.prompt}\n\nMessaggio: "${input.trim()}"`}]}),
+        body: JSON.stringify({model: 'claude-sonnet-4-6', max_tokens: 600, ...rewrite}),
       });
       if (!response.ok) throw new Error('AI unavailable');
       const data = await response.json();

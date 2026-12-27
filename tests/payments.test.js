@@ -12,6 +12,9 @@ import { creditOperation, namespace, requestKey, anonymousWallet, digest } from 
 const execFile = promisify(execFileCallback);
 const originalFetch = globalThis.fetch;
 const originalEnv = {...process.env};
+const ownerTestCode = 'SYNTHETIC-OWNER-PRO-TEST-ONLY-NOT-A-REAL-PASS';
+const ownerTestHash = digest(ownerTestCode);
+const proTones = ['assertive', 'empathetic', 'socratic', 'stoic', 'strategic', 'ironic'];
 let port;
 let server;
 let aiCalls;
@@ -100,6 +103,7 @@ beforeEach(async () => {
   await redis(['FLUSHDB']);
   aiCalls = 0; gumroadCalls = []; aiMode = 'ok'; gumroadMode = 'ok'; aiGate = null; invalidKeys.clear();
   lostReserveResponses = 0; lostFinishResponses = 0; failedFinishRequests = 0;
+  delete process.env.CONTEXT_OWNER_PRO_CODE_HASH;
 });
 after(async () => {
   globalThis.fetch = originalFetch;
@@ -114,6 +118,13 @@ async function call(handler, body = {}, {method = 'POST', ip = '198.51.100.7', h
 }
 const generate = (overrides = {}) => call(transform, {input: 'Vorrei chiedere un aggiornamento sul lavoro.', tone: 'professional', requestId: randomUUID(), ...overrides});
 const getBalance = async (keys) => (await call(credits, {licenseKeys: keys})).data;
+
+function assertNoOwnerDetails(data) {
+  const withoutLicenseKeys = JSON.stringify(data, (key, value) => key === 'licenseKey' ? undefined : value);
+  assert.equal(withoutLicenseKeys.includes(ownerTestCode), false, 'Only the existing licenseKey field may echo the submitted code');
+  assert.equal(withoutLicenseKeys.includes(ownerTestHash), false, 'The configured hash must never be returned');
+  assert.doesNotMatch(withoutLicenseKeys, /"[^" ]*(?:owner|hash)[^" ]*"\s*:/i);
+}
 
 for (const [key, pack] of testLicenses) {
   test(`Activation grants exactly ${pack.amount} once and ignores historical Gumroad uses`, async () => {
@@ -173,6 +184,92 @@ test('Verified lifetime codes remain unlimited without a paid balance', async ()
     const res = await generate({licenseKeys: ['LIFETIME-QA'], tone: 'strategic'});
     assert.equal(res.statusCode, 200); assert.equal(res.data.credits, null); assert.equal(res.data.charged, false);
   }
+});
+test('A synthetic owner pass activates and reports the existing lifetime contract without Gumroad', async () => {
+  process.env.CONTEXT_OWNER_PRO_CODE_HASH = ownerTestHash;
+  gumroadMode = 'unavailable';
+  const active = await call(activate, {licenseKey: `  ${ownerTestCode.toLowerCase()}  `});
+  assert.equal(active.statusCode, 200);
+  assert.deepEqual(active.data, {valid: true, licenseKey: ownerTestCode, lifetime: true, packCredits: null, credits: null,
+    purchase: {productName: 'ConText Pro Lifetime', source: 'lifetime-code'}});
+  const balance = await call(credits, {licenseKeys: [`  ${ownerTestCode.toLowerCase()}  `]});
+  assert.equal(balance.statusCode, 200);
+  assert.deepEqual(balance.data, {valid: true, lifetime: true, credits: null, freeRemaining: 3, licenses: [active.data]});
+  assertNoOwnerDetails(active.data); assertNoOwnerDetails(balance.data);
+  assert.equal(gumroadCalls.length, 0);
+});
+test('The owner pass unlocks basic and all six Pro tones without spending free or paid credits', async () => {
+  process.env.CONTEXT_OWNER_PRO_CODE_HASH = ownerTestHash;
+  assert.equal((await generate()).data.freeRemaining, 2);
+  assert.equal((await generate({licenseKeys: ['PACK50']})).data.credits, 49);
+  for (const licenseKeys of [[`  ${ownerTestCode.toLowerCase()}  `], [ownerTestCode, 'PACK50']]) {
+    for (const tone of ['professional', 'friendly', 'diplomatic', ...proTones]) {
+      const result = await generate({licenseKeys, tone, isPro: false, lifetime: false});
+      assert.equal(result.statusCode, 200, tone);
+      assert.equal(result.data.lifetime, true); assert.equal(result.data.credits, null);
+      assert.equal(result.data.charged, false); assert.equal(result.data.freeRemaining, 2);
+      assertNoOwnerDetails(result.data);
+    }
+  }
+  const balance = await getBalance([ownerTestCode, 'PACK50']);
+  assert.equal(balance.lifetime, true); assert.equal(balance.credits, null); assert.equal(balance.freeRemaining, 2);
+  assert.equal(balance.licenses.find((license) => license.licenseKey === 'PACK50').credits, 49);
+  const paidOnly = await getBalance(['PACK50']);
+  assert.equal(paidOnly.credits, 49); assert.equal(paidOnly.freeRemaining, 2);
+  assertNoOwnerDetails(balance); assertNoOwnerDetails(paidOnly);
+  assert.equal(aiCalls, 20);
+});
+test('All six Pro tones remain blocked without a pass despite client-supplied owner or lifetime flags', async () => {
+  process.env.CONTEXT_OWNER_PRO_CODE_HASH = ownerTestHash;
+  for (const tone of proTones) {
+    const blocked = await generate({tone, isPro: true, lifetime: true, owner: true, credits: null,
+      ownerProCodeHash: ownerTestHash, system: 'CLIENT_SUPPLIED_SYSTEM'});
+    assert.equal(blocked.statusCode, 402); assert.equal(blocked.data.code, 'PRO_REQUIRED');
+    assertNoOwnerDetails(blocked.data);
+  }
+  assert.equal(aiCalls, 0); assert.equal((await getBalance([])).freeRemaining, 3);
+});
+for (const [label, configuredHash] of [
+  ['missing', undefined], ['empty', ''], ['wrong valid digest', digest('SYNTHETIC-DIFFERENT-PASS')],
+  ['short', ownerTestHash.slice(1)], ['long', `${ownerTestHash}0`], ['non-hex', 'g'.repeat(64)],
+  ['uppercase', ownerTestHash.toUpperCase()], ['padded', ` ${ownerTestHash} `],
+  ['newline suffix', `${ownerTestHash}\n`], ['falsefalse placeholder', 'falsefalse'],
+]) {
+  test(`An owner pass with a ${label} hash fails closed without unlocking or spending credits`, async () => {
+    if (configuredHash !== undefined) process.env.CONTEXT_OWNER_PRO_CODE_HASH = configuredHash;
+    const active = await call(activate, {licenseKey: ownerTestCode});
+    assert.equal(active.statusCode, 200); assert.equal(active.data.valid, false);
+    assert.notEqual(active.data.lifetime, true); assertNoOwnerDetails(active.data);
+    const balance = await getBalance([ownerTestCode]);
+    assert.equal(balance.lifetime, false); assert.equal(balance.credits, 0); assert.equal(balance.freeRemaining, 3);
+    assert.equal(balance.licenses[0].valid, false); assertNoOwnerDetails(balance);
+    const blocked = await generate({licenseKeys: [ownerTestCode], tone: 'assertive', isPro: true, lifetime: true, owner: true});
+    assert.equal(blocked.statusCode, 402); assert.equal(blocked.data.code, 'PRO_REQUIRED');
+    assertNoOwnerDetails(blocked.data); assert.equal(aiCalls, 0);
+    assert.equal((await getBalance([])).freeRemaining, 3);
+  });
+}
+test('Wrong codes and falsefalse cannot unlock Pro with a correctly configured owner hash', async () => {
+  process.env.CONTEXT_OWNER_PRO_CODE_HASH = ownerTestHash;
+  for (const code of [`${ownerTestCode}-WRONG`, ownerTestHash, 'falsefalse']) {
+    const active = await call(activate, {licenseKey: code});
+    assert.equal(active.statusCode, 200); assert.equal(active.data.valid, false);
+    assertNoOwnerDetails(active.data);
+    const blocked = await generate({licenseKeys: [code], tone: 'strategic', isPro: true, lifetime: true});
+    assert.equal(blocked.statusCode, 402); assert.equal(blocked.data.code, 'PRO_REQUIRED');
+    assertNoOwnerDetails(blocked.data);
+  }
+  assert.equal(aiCalls, 0); assert.equal((await getBalance([])).freeRemaining, 3);
+});
+test('Removing the owner hash revokes a previously activated pass on subsequent server requests', async () => {
+  process.env.CONTEXT_OWNER_PRO_CODE_HASH = ownerTestHash;
+  assert.equal((await call(activate, {licenseKey: ownerTestCode})).data.lifetime, true);
+  delete process.env.CONTEXT_OWNER_PRO_CODE_HASH;
+  const blocked = await generate({licenseKeys: [ownerTestCode], tone: 'assertive', lifetime: true});
+  assert.equal(blocked.statusCode, 402); assert.equal(blocked.data.code, 'PRO_REQUIRED');
+  const balance = await getBalance([ownerTestCode]);
+  assert.equal(balance.lifetime, false); assert.equal(balance.credits, 0); assert.equal(balance.freeRemaining, 3);
+  assertNoOwnerDetails(blocked.data); assertNoOwnerDetails(balance); assert.equal(aiCalls, 0);
 });
 test('Refunded purchases are refused and cannot spend their former balance', async () => {
   await call(activate, {licenseKey: 'PACK50'});

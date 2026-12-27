@@ -1,4 +1,4 @@
-const CACHE = 'context-v21-server-credit-wallet-20261227';
+const CACHE = 'context-v22-faithful-tones-owner-pass-20261227';
 const STATIC = [
   '/',
   '/index.html',

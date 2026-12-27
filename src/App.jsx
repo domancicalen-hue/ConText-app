@@ -178,15 +178,15 @@ const SCENARIOS = [
 ];
 
 const ALL_TONES = [
-  {id:"professional",label:"Professionale",icon:"◈",color:"#c8a84b",pro:false,prompt:"professionale: formale, preciso, rispettoso. Niente colloquialismi."},
-  {id:"friendly",    label:"Amichevole",   icon:"◉",color:"#e05c6b",pro:false,prompt:"amichevole: caldo, naturale, come un collega fidato."},
-  {id:"diplomatic",  label:"Diplomatico",  icon:"◎",color:"#3ecfbe",pro:false,prompt:"diplomatico: neutro, equilibrato, lascia porte aperte."},
-  {id:"assertive",   label:"Assertivo",    icon:"▲",color:"#ff6b35",pro:true, prompt:"assertivo: diretto, fermo, nessuna scusa. Frasi brevi."},
-  {id:"empathetic",  label:"Empatico",     icon:"♡",color:"#a78bfa",pro:true, prompt:"empatico: riconosce prima il punto di vista altrui, poi il proprio."},
-  {id:"socratic",    label:"Socratico",    icon:"?",color:"#60d394",pro:true, prompt:"socratico: usa domande intelligenti invece di affermazioni."},
-  {id:"stoic",       label:"Stoico",       icon:"—",color:"#94a3b8",pro:true, prompt:"stoico: minimalista, freddo, solo fatti essenziali."},
-  {id:"strategic",   label:"Strategico",   icon:"◆",color:"#fbbf24",pro:true, prompt:"strategico: ogni frase calibrata per ottenere un effetto preciso."},
-  {id:"ironic",      label:"Ironico",      icon:"~",color:"#f472b6",pro:true, prompt:"ironico elegante: sottile, mai volgare. Intelligente e distante."},
+  {id:"professional",label:"Professionale",icon:"◈",color:"#c8a84b",pro:false},
+  {id:"friendly",    label:"Amichevole",   icon:"◉",color:"#e05c6b",pro:false},
+  {id:"diplomatic",  label:"Diplomatico",  icon:"◎",color:"#3ecfbe",pro:false},
+  {id:"assertive",   label:"Assertivo",    icon:"▲",color:"#ff6b35",pro:true},
+  {id:"empathetic",  label:"Empatico",     icon:"♡",color:"#a78bfa",pro:true},
+  {id:"socratic",    label:"Socratico",    icon:"?",color:"#60d394",pro:true},
+  {id:"stoic",       label:"Stoico",       icon:"—",color:"#94a3b8",pro:true},
+  {id:"strategic",   label:"Strategico",   icon:"◆",color:"#fbbf24",pro:true},
+  {id:"ironic",      label:"Ironico",      icon:"~",color:"#f472b6",pro:true},
 ];
 
 const EXAMPLES = [
