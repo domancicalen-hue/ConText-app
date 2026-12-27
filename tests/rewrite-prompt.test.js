@@ -47,9 +47,10 @@ test('Strategic focuses on a practical outcome instead of an aggressive or merel
   assert.match(TONES.strategic.prompt, /ordine secco non è una strategia/);
   assert.match(TONES.strategic.prompt, /Niente minacce, conseguenze, spiegazioni o soluzioni inventate/);
   assert.match(TONES.strategic.prompt, /non occorre inventare una trattativa/);
+  assert.match(TONES.strategic.prompt, /Elimina i preamboli di esasperazione/);
   assert.match(system, /limite indicativo, non un obiettivo da raggiungere/);
   assert.match(system, /Se è rimasto soltanto un rimprovero o un ordine, riscrivilo/);
-  assert.match(messages[1].content, /potete evitare di buttarle/);
+  assert.match(messages[1].content, /Vi chiedo di non buttare più cartacce/);
 });
 
 test('Assertive remains firm but explicitly rejects escalation and Socratic avoids accusatory questions', () => {
@@ -67,6 +68,8 @@ test('Every tone rejects plausible invented details, accidental reframing and va
     assert.match(system, /Non spiegare perché qualcosa è un problema se il testo non lo dice/);
     assert.match(system, /Conserva il verbo del comportamento contestato anche nella richiesta/);
     assert.match(system, /Elimina l'insulto, non la responsabilità descritta/);
+    assert.match(system, /Una conseguenza pratica esplicita va conservata/);
+    assert.match(system, /una frase di esasperazione può essere assorbita nella richiesta/);
   }
 });
 
