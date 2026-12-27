@@ -92,6 +92,8 @@ before(async () => {
       const payload = JSON.parse(options.body);
       assert.equal(payload.model, 'claude-sonnet-4-6');
       assert.equal(payload.max_tokens, 600);
+      assert.equal(payload.temperature, 0.2);
+      assert.equal(options.headers['anthropic-version'], '2023-06-01');
       assert.match(payload.system, /Sempre in italiano/);
       assert.equal(payload.system.includes('CLIENT_SUPPLIED_SYSTEM'), false);
       return json({content: [{type: 'text', text: 'Grazie, possiamo trovare insieme una soluzione.'}]});

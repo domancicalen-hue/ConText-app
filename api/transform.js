@@ -53,7 +53,7 @@ export default async function handler(req, res) {
         method: 'POST', headers: {'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY,
           'anthropic-version': '2023-06-01'},
         signal: AbortSignal.timeout(35000),
-        body: JSON.stringify({model: 'claude-sonnet-4-6', max_tokens: 600, ...rewrite}),
+        body: JSON.stringify({model: 'claude-sonnet-4-6', max_tokens: 600, temperature: 0.2, ...rewrite}),
       });
       if (!response.ok) throw new Error('AI unavailable');
       const data = await response.json();
